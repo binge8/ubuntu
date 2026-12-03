@@ -1,0 +1,23 @@
+name: Keepalive
+
+on:
+  schedule:
+    - cron: '0 16 1 * *'   # 每月 1 号 UTC 00:00
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update timestamp
+        run: |
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > keepalive
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add keepalive
+          git commit -m "chore: keepalive $(date -u +%Y-%m-%d)" || exit 0
+          git push
