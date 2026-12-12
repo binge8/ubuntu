@@ -1,0 +1,111 @@
+name: ubuntu
+on:
+  repository_dispatch:
+    types: ubuntu
+  workflow_dispatch:
+  schedule:
+    - cron: 28 9 * * 5
+env:
+  DOCKER_BUILD_CHECKS_ANNOTATIONS: false
+  DOCKER_BUILD_SUMMARY: false
+  DOCKER_BUILD_RECORD_UPLOAD: false
+jobs:
+  Build:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: latest
+            base: ubuntu:26.04
+          - tag: 24.04
+            base: ubuntu:24.04
+          - tag: 22.04
+            base: ubuntu:22.04
+          - tag: 20.04
+            base: ubuntu:20.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push
+        id: build_push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: BASE_IMAGE=${{ matrix.base }}
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/ppc64le,linux/riscv64,linux/s390x
+          push: true
+          tags: bin20088/ubuntu:${{ matrix.tag }}
+      - name: 记录本次构建结果
+        if: ${{ always() }}
+        run: |
+          mkdir -p results
+          if [ "${{ steps.build_push.outcome }}" = "success" ]; then
+            echo "✅ ${{ matrix.base }} → ${{ matrix.tag }} 成功" > results/${{ matrix.tag }}.txt
+          else
+            echo "❌ ${{ matrix.base }} → ${{ matrix.tag }} 失败" > results/${{ matrix.tag }}.txt
+          fi
+      - name: 上传构建结果
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-results-${{ matrix.tag }}
+          path: results/
+          if-no-files-found: error
+
+  Notify:
+    needs: Build
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载构建结果
+        uses: actions/download-artifact@v7
+        with:
+          pattern: build-results-*
+          merge-multiple: true
+          path: results
+      - name: 汇总通知内容
+        run: |
+          shopt -s nullglob
+          lines=(results/*.txt)
+          {
+            echo "STATUS<<STATUS_EOF"
+            if [ "${{ needs.Build.result }}" = "success" ]; then
+              echo "✅ Ubuntu 全部构建成功"
+            else
+              echo "❌ Ubuntu 存在构建失败"
+            fi
+            echo
+            if [ ${#lines[@]} -gt 0 ]; then
+              cat "${lines[@]}"
+            else
+              echo "⚠️ 无构建结果记录"
+            fi
+            echo "STATUS_EOF"
+          } >> "$GITHUB_ENV"
+      - name: 删除旧运行记录
+        if: ${{ needs.Build.result == 'success' }}
+        uses: Mattraks/delete-workflow-runs@main
+        with:
+          retain_days: 15
+          keep_minimum_runs: 3
+
+      - name: 推送通知
+        uses: binge8/qw-nf@v1
+        with:
+          status: ${{ env.STATUS }}
+          corp-id: ${{ secrets.CORP_ID }}
+          corp-secret: ${{ secrets.CORP_SECRET }}
+          agent-id: ${{ secrets.AGENT_ID }}
+          proxy-url: ${{ secrets.PROXY_URL }}
+          proxy-token: ${{ secrets.PROXY_TOKEN }}
